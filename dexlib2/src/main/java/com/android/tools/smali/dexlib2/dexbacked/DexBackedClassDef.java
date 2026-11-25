@@ -204,7 +204,7 @@ public class DexBackedClassDef extends BaseTypeReference implements ClassDef {
                                         hiddenApiRestrictions);
                                 previousIndex = item.fieldIndex;
 
-                                if (skipDuplicates && previousField != null && previousField.equals(item)) {
+                                if (skipDuplicates && previousField != null && previousField.fieldIndex == item.fieldIndex) {
                                     continue;
                                 }
                                 previousField = item;
@@ -269,7 +269,7 @@ public class DexBackedClassDef extends BaseTypeReference implements ClassDef {
                                         previousIndex, annotationIterator, hiddenApiRestrictions);
                                 previousIndex = item.fieldIndex;
 
-                                if (skipDuplicates && previousField != null && previousField.equals(item)) {
+                                if (skipDuplicates && previousField != null && previousField.fieldIndex == item.fieldIndex) {
                                     continue;
                                 }
                                 previousField = item;
@@ -355,7 +355,8 @@ public class DexBackedClassDef extends BaseTypeReference implements ClassDef {
          *                    of the first virtual method
          * @param directMethods Whether to start with the direct methods
          * @param includeVirtualMethods Whether to continue with the virtual methods after the direct methods
-         * @param skipDuplicates Whether to skip consecutive duplicate methods of the same list
+         * @param skipDuplicates Whether to skip consecutive duplicate methods of the same list, which have the same
+         *                       index, as the ids of a dex file are unique
          */
         MethodIterator(int startOffset, boolean directMethods, boolean includeVirtualMethods,
                        boolean skipDuplicates) {
@@ -408,7 +409,7 @@ public class DexBackedClassDef extends BaseTypeReference implements ClassDef {
                         previousIndex, hiddenApiRestrictions);
                 previousIndex = item.methodIndex;
 
-                if (skipDuplicates && previousMethod != null && previousMethod.equals(item)) {
+                if (skipDuplicates && previousMethod != null && previousMethod.methodIndex == item.methodIndex) {
                     continue;
                 }
                 previousMethod = item;
