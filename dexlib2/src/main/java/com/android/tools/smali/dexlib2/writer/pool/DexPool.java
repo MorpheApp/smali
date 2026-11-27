@@ -62,6 +62,7 @@ import com.android.tools.smali.dexlib2.iface.value.MethodTypeEncodedValue;
 import com.android.tools.smali.dexlib2.iface.value.ShortEncodedValue;
 import com.android.tools.smali.dexlib2.iface.value.StringEncodedValue;
 import com.android.tools.smali.dexlib2.iface.value.TypeEncodedValue;
+import com.android.tools.smali.dexlib2.writer.CodeItemCopier;
 import com.android.tools.smali.dexlib2.writer.DexWriter;
 import com.android.tools.smali.dexlib2.writer.io.DexDataStore;
 import com.android.tools.smali.util.ExceptionWithContext;
@@ -149,6 +150,19 @@ public class DexPool extends DexWriter<CharSequence, StringReference, CharSequen
         for (Markable section: sections) {
             section.reset();
         }
+        codeItemCopier.clear();
+    }
+
+    /**
+     * Sets whether the code of methods read from a DEX file is copied without decoding its instructions.
+     * This is faster and gives the same output. On by default.
+     */
+    public void setCopyDexBackedCode(boolean copy) {
+        codeItemCopier.setEnabled(copy);
+    }
+
+    @Nonnull CodeItemCopier getCodeItemCopier() {
+        return codeItemCopier;
     }
 
     @Override protected void writeEncodedValue(@Nonnull InternalEncodedValueWriter writer,

@@ -72,7 +72,7 @@ public class DexBackedMethodImplementation implements MethodImplementation {
         return dexFile.getDataBuffer().readSmallUint(codeOffset + CodeItem.INSTRUCTION_COUNT_OFFSET);
     }
 
-    protected int getInstructionsStartOffset() {
+    public int getInstructionsStartOffset() {
         return codeOffset + CodeItem.INSTRUCTION_START_OFFSET;
     }
 

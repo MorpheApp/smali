@@ -33,6 +33,7 @@ package com.android.tools.smali.dexlib2.writer.pool;
 import com.android.tools.smali.dexlib2.DebugItemType;
 import com.android.tools.smali.dexlib2.HiddenApiRestriction;
 import com.android.tools.smali.dexlib2.ReferenceType;
+import com.android.tools.smali.dexlib2.dexbacked.DexBackedMethodImplementation;
 import com.android.tools.smali.dexlib2.iface.Annotation;
 import com.android.tools.smali.dexlib2.iface.ClassDef;
 import com.android.tools.smali.dexlib2.iface.ExceptionHandler;
@@ -56,6 +57,7 @@ import com.android.tools.smali.dexlib2.iface.reference.Reference;
 import com.android.tools.smali.dexlib2.iface.reference.StringReference;
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference;
 import com.android.tools.smali.dexlib2.writer.ClassSection;
+import com.android.tools.smali.dexlib2.writer.CodeItemCopier;
 import com.android.tools.smali.dexlib2.writer.DebugWriter;
 import com.android.tools.smali.dexlib2.writer.util.StaticInitializerUtil;
 import com.android.tools.smali.util.AbstractForwardSequentialList;
@@ -90,6 +92,13 @@ import java.util.Map.Entry;
 public class ClassPool extends BasePool<String, PoolClassDef> implements ClassSection<CharSequence, CharSequence,
         TypeListPool.Key<? extends Collection<? extends CharSequence>>, PoolClassDef, Field, PoolMethod,
     Set<? extends Annotation>, ArrayEncodedValue> {
+
+    @Nonnull private final CodeItemCopier.ReferenceInterner referenceInterner =
+            new CodeItemCopier.ReferenceInterner() {
+                @Override public void intern(@Nonnull Reference reference, int referenceType) {
+                    internReference(reference, referenceType);
+                }
+            };
 
     public ClassPool(@Nonnull DexPool dexPool) {
         super(dexPool);
@@ -151,21 +160,33 @@ public class ClassPool extends BasePool<String, PoolClassDef> implements ClassSe
         dexPool.annotationSetSection.intern(poolClassDef.getAnnotations());
     }
 
-    private void internCode(@Nonnull Method method) {
+    private void internCode(@Nonnull PoolMethod method) {
         // this also handles parameter names, which aren't directly tied to the MethodImplementation, even though the debug items are
         boolean hasInstruction = false;
 
         MethodImplementation methodImpl = method.getImplementation();
         if (methodImpl != null) {
-            for (Instruction instruction: methodImpl.getInstructions()) {
-                hasInstruction = true;
-                if (instruction instanceof ReferenceInstruction) {
-                    ReferenceInstruction refInst = (ReferenceInstruction)instruction;
-                    internReference(refInst.getReference(), refInst.getReferenceType());
+            CodeItemCopier copier = dexPool.getCodeItemCopier();
+            if (methodImpl instanceof DexBackedMethodImplementation && copier.isEnabled()) {
+                DexBackedMethodImplementation dexBackedImpl = (DexBackedMethodImplementation) methodImpl;
+                if (copier.intern(dexBackedImpl, referenceInterner)) {
+                    // The debug items were interned as well.
+                    method.copiedCode = dexBackedImpl;
+                    hasInstruction = true;
                 }
-                if (instruction instanceof DualReferenceInstruction) {
-                    DualReferenceInstruction dualRefInst = (DualReferenceInstruction) instruction;
-                    internReference(dualRefInst.getReference2(), dualRefInst.getReferenceType2());
+            }
+
+            if (method.copiedCode == null) {
+                for (Instruction instruction: methodImpl.getInstructions()) {
+                    hasInstruction = true;
+                    if (instruction instanceof ReferenceInstruction) {
+                        ReferenceInstruction refInst = (ReferenceInstruction)instruction;
+                        internReference(refInst.getReference(), refInst.getReferenceType());
+                    }
+                    if (instruction instanceof DualReferenceInstruction) {
+                        DualReferenceInstruction dualRefInst = (DualReferenceInstruction) instruction;
+                        internReference(dualRefInst.getReference2(), dualRefInst.getReferenceType2());
+                    }
                 }
             }
 
@@ -211,7 +232,7 @@ public class ClassPool extends BasePool<String, PoolClassDef> implements ClassSe
         }
     }
 
-    private void internDebug(@Nonnull Method method) {
+    private void internDebug(@Nonnull PoolMethod method) {
         for (MethodParameter param: method.getParameters()) {
             String paramName = param.getName();
             if (paramName != null) {
@@ -220,7 +241,8 @@ public class ClassPool extends BasePool<String, PoolClassDef> implements ClassSe
         }
 
         MethodImplementation methodImpl = method.getImplementation();
-        if (methodImpl != null) {
+        // The debug items of copied code were interned with its instructions.
+        if (methodImpl != null && method.copiedCode == null) {
             for (DebugItem debugItem: methodImpl.getDebugItems()) {
                 switch (debugItem.getDebugItemType()) {
                     case DebugItemType.START_LOCAL:
@@ -395,6 +417,10 @@ public class ClassPool extends BasePool<String, PoolClassDef> implements ClassSe
         return null;
     }
 
+    @Nullable @Override public DexBackedMethodImplementation getCopiedCode(@Nonnull PoolMethod method) {
+        return method.copiedCode;
+    }
+
     @Nullable @Override public Iterable<? extends DebugItem> getDebugItems(@Nonnull PoolMethod method) {
         MethodImplementation impl = method.getImplementation();
         if (impl != null) {
@@ -507,6 +533,7 @@ public class ClassPool extends BasePool<String, PoolClassDef> implements ClassSe
             case DebugItemType.SET_SOURCE_FILE: {
                 SetSourceFile setSourceFile = (SetSourceFile)debugItem;
                 writer.writeSetSourceFile(setSourceFile.getCodeAddress(), setSourceFile.getSourceFile());
+                break;
             }
             default:
                 throw new ExceptionWithContext("Unexpected debug item type: %d", debugItem.getDebugItemType());

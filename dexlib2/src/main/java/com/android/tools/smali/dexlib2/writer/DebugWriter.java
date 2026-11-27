@@ -64,7 +64,14 @@ public class DebugWriter<StringKey extends CharSequence, TypeKey extends CharSeq
         int nameIndex = stringSection.getNullableItemIndex(name);
         int typeIndex = typeSection.getNullableItemIndex(type);
         int signatureIndex = stringSection.getNullableItemIndex(signature);
+        writeStartLocal(codeAddress, register, nameIndex, typeIndex, signatureIndex);
+    }
 
+    /**
+     * Writes a start local item with the string and type indices of the output, or {@link DexWriter#NO_INDEX}.
+     */
+    void writeStartLocal(int codeAddress, int register, int nameIndex, int typeIndex, int signatureIndex)
+            throws IOException {
         writeAdvancePC(codeAddress);
         if (signatureIndex == DexWriter.NO_INDEX) {
             writer.write(DebugItemType.START_LOCAL);
@@ -124,9 +131,16 @@ public class DebugWriter<StringKey extends CharSequence, TypeKey extends CharSeq
     }
 
     public void writeSetSourceFile(int codeAddress, @Nullable StringKey sourceFile) throws IOException {
+        writeSetSourceFile(codeAddress, stringSection.getNullableItemIndex(sourceFile));
+    }
+
+    /**
+     * Writes a set source file item with the string index of the output, or {@link DexWriter#NO_INDEX}.
+     */
+    void writeSetSourceFile(int codeAddress, int sourceFileIndex) throws IOException {
         writeAdvancePC(codeAddress);
         writer.write(DebugItemType.SET_SOURCE_FILE);
-        writer.writeUleb128(stringSection.getNullableItemIndex(sourceFile) + 1);
+        writer.writeUleb128(sourceFileIndex + 1);
     }
 
     private void writeAdvancePC(int address) throws IOException {

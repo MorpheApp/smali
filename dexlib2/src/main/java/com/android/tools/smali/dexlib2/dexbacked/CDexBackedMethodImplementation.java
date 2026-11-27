@@ -86,7 +86,7 @@ public class CDexBackedMethodImplementation extends DexBackedMethodImplementatio
     }
 
     @Override
-    protected int getInstructionsStartOffset() {
+    public int getInstructionsStartOffset() {
         return codeOffset + 4;
     }
 

@@ -32,6 +32,7 @@ package com.android.tools.smali.dexlib2.writer;
 
 import com.android.tools.smali.dexlib2.HiddenApiRestriction;
 import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation;
+import com.android.tools.smali.dexlib2.dexbacked.DexBackedMethodImplementation;
 import com.android.tools.smali.dexlib2.iface.ExceptionHandler;
 import com.android.tools.smali.dexlib2.iface.TryBlock;
 import com.android.tools.smali.dexlib2.iface.debug.DebugItem;
@@ -48,6 +49,14 @@ import java.util.Set;
 public interface ClassSection<StringKey extends CharSequence, TypeKey extends CharSequence, TypeListKey, ClassKey,
         FieldKey, MethodKey, AnnotationSetKey, EncodedArrayKey> extends IndexSection<ClassKey> {
     @Nonnull Collection<? extends ClassKey> getSortedClasses();
+
+    /**
+     * The code of a method that is copied from the DEX file it was read from instead of being decoded and
+     * encoded again, or null to write the instructions {@link #getInstructions} gives.
+     */
+    @Nullable default DexBackedMethodImplementation getCopiedCode(@Nonnull MethodKey key) {
+        return null;
+    }
 
     @Nullable Map.Entry<? extends ClassKey, Integer> getClassEntryByType(@Nullable TypeKey key);
 

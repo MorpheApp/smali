@@ -36,6 +36,8 @@ import com.android.tools.smali.dexlib2.MethodHandleType;
 import com.android.tools.smali.dexlib2.Opcode;
 import com.android.tools.smali.dexlib2.Opcodes;
 import com.android.tools.smali.dexlib2.ReferenceType;
+import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile;
+import com.android.tools.smali.dexlib2.dexbacked.DexBackedMethodImplementation;
 import com.android.tools.smali.dexlib2.dexbacked.raw.CallSiteIdItem;
 import com.android.tools.smali.dexlib2.dexbacked.raw.ClassDefItem;
 import com.android.tools.smali.dexlib2.dexbacked.raw.FieldIdItem;
@@ -88,6 +90,7 @@ import com.android.tools.smali.dexlib2.iface.reference.FieldReference;
 import com.android.tools.smali.dexlib2.iface.reference.MethodHandleReference;
 import com.android.tools.smali.dexlib2.iface.reference.MethodProtoReference;
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference;
+import com.android.tools.smali.dexlib2.iface.reference.Reference;
 import com.android.tools.smali.dexlib2.iface.reference.StringReference;
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference;
 import com.android.tools.smali.dexlib2.base.BaseAnnotation;
@@ -224,8 +227,20 @@ public abstract class DexWriter<
 
     private final Map<DebugInfoCache, Integer> debugInfoCaches = new HashMap<>();
 
+    /**
+     * Copies the code of methods read from a DEX file, for the class sections that give such code.
+     */
+    @Nonnull protected final CodeItemCopier codeItemCopier;
+
+    @Nonnull private final CodeItemCopier.IndexResolver indexResolver = new CodeItemCopier.IndexResolver() {
+        @Override public int getIndex(@Nonnull Reference reference, int referenceType) {
+            return getReferenceIndex(reference, referenceType);
+        }
+    };
+
     protected DexWriter(Opcodes opcodes) {
         this.opcodes = opcodes;
+        this.codeItemCopier = new CodeItemCopier(opcodes);
 
         SectionProvider sectionProvider = getSectionProvider();
         this.stringSection = sectionProvider.getStringSection();
@@ -1191,6 +1206,21 @@ public abstract class DexWriter<
                 (Collection<MethodKey>)directMethods, (Collection<MethodKey>)virtualMethods);
 
             for (MethodKey methodKey: methods) {
+                DexBackedMethodImplementation copiedCode = classSection.getCopiedCode(methodKey);
+                if (copiedCode != null) {
+                    int codeItemOffset;
+                    try {
+                        codeItemOffset = writeCopiedCode(offsetWriter, codeWriter, ehBuf, methodKey, copiedCode);
+                    } catch (RuntimeException ex) {
+                        throw new ExceptionWithContext(ex, "Exception occurred while writing code_item for method %s",
+                                methodSection.getMethodReference(methodKey));
+                    }
+                    if (codeItemOffset != -1) {
+                        codeOffsets.add(new CodeItemOffset<MethodKey>(methodKey, codeItemOffset));
+                        continue;
+                    }
+                }
+
                 List<? extends TryBlock<? extends ExceptionHandler>> tryBlocks =
                         classSection.getTryBlocks(methodKey);
                 Iterable<? extends Instruction> instructions = classSection.getInstructions(methodKey);
@@ -1286,7 +1316,6 @@ public abstract class DexWriter<
             return NO_OFFSET;
         }
 
-        int debugItemOffset = writer.getPosition();
         int startingLineNumber = 0;
 
         if (debugItems != null) {
@@ -1327,7 +1356,16 @@ public abstract class DexWriter<
         tempDataWriter.write(0);
 
         tempDataWriter.flush();
-        byte[] debugInfo = tempByteOutput.toByteArray();
+        return writeDebugInfo(writer, tempByteOutput.toByteArray());
+    }
+
+    /**
+     * Writes an encoded debug info item, unless the same bytes were written before.
+     *
+     * @return The offset of the debug info item.
+     */
+    private int writeDebugInfo(@Nonnull DexDataWriter writer, @Nonnull byte[] debugInfo) throws IOException {
+        int debugItemOffset = writer.getPosition();
         DebugInfoCache wrapBytes = new DebugInfoCache(debugInfo);
         int cacheBytes = debugInfoCaches.getOrDefault(wrapBytes, -1);
         if (cacheBytes >= 0) {
@@ -1337,6 +1375,232 @@ public abstract class DexWriter<
             debugInfoCaches.put(wrapBytes, debugItemOffset);
             numDebugInfoItems++;
             return debugItemOffset;
+        }
+    }
+
+    /**
+     * Writes the debug info and code item of a method whose code is copied from a DEX file.
+     * The output is the same as {@link #writeDebugItem} and {@link #writeCodeItem} give for the decoded code.
+     *
+     * @return The offset of the code item, or -1 if the code must be written the usual way.
+     */
+    private int writeCopiedCode(@Nonnull DexDataWriter offsetWriter,
+                                @Nonnull DexDataWriter codeWriter,
+                                @Nonnull ByteArrayOutputStream ehBuf,
+                                @Nonnull MethodKey methodKey,
+                                @Nonnull DexBackedMethodImplementation code) throws IOException {
+        byte[] instructions = codeItemCopier.copyInstructions(code, indexResolver);
+        if (instructions == null) {
+            return -1;
+        }
+        int outsSize = codeItemCopier.outsSize;
+        int debugItemOffset = writeCopiedDebugItem(offsetWriter, classSection.getParameterNames(methodKey), code,
+                codeItemCopier.lastInstructionAddress);
+
+        numCodeItemItems++;
+
+        codeWriter.align();
+
+        int codeItemOffset = codeWriter.getPosition();
+
+        codeWriter.writeUshort(code.getRegisterCount());
+
+        boolean isStatic = AccessFlags.STATIC.isSet(classSection.getMethodAccessFlags(methodKey));
+        Collection<? extends TypeKey> parameters = typeListSection.getTypes(
+                protoSection.getParameters(methodSection.getPrototype(methodKey)));
+
+        codeWriter.writeUshort(MethodUtil.getParameterRegisterCount(parameters, isStatic));
+
+        List<? extends TryBlock<? extends ExceptionHandler>> tryBlocks =
+                TryListBuilder.massageTryBlocks(code.getTryBlocks());
+
+        codeWriter.writeUshort(outsSize);
+        codeWriter.writeUshort(tryBlocks.size());
+        codeWriter.writeInt(debugItemOffset);
+        codeWriter.writeInt(instructions.length / 2);
+        codeWriter.write(instructions);
+
+        writeTryBlocks(codeWriter, ehBuf, tryBlocks);
+
+        return codeItemOffset;
+    }
+
+    /**
+     * Writes the debug info of a method whose code is copied from a DEX file, the same as
+     * {@link #writeDebugItem} writes it for the decoded debug items.
+     */
+    private int writeCopiedDebugItem(@Nonnull DexDataWriter writer,
+                                     @Nullable Iterable<? extends StringKey> parameterNames,
+                                     @Nonnull final DexBackedMethodImplementation code,
+                                     int lastInstructionAddress) throws IOException {
+        int parameterCount = 0;
+        int lastNamedParameterIndex = -1;
+        if (parameterNames != null) {
+            parameterCount = IteratorUtils.size(parameterNames);
+            int index = 0;
+            for (StringKey parameterName: parameterNames) {
+                if (parameterName != null) {
+                    lastNamedParameterIndex = index;
+                }
+                index++;
+            }
+        }
+
+        // Find whether there are debug items, and the line number of the first one.
+        final boolean[] hasDebugItems = new boolean[1];
+        final int[] startingLineNumber = new int[1];
+        final boolean[] hasLineNumber = new boolean[1];
+        CodeItemCopier.readDebugItems(code, lastInstructionAddress, new CodeItemCopier.DebugItemVisitor() {
+            @Override public void startLocal(int codeAddress, int register, int nameIndex, int typeIndex,
+                                             int signatureIndex) {
+                hasDebugItems[0] = true;
+            }
+
+            @Override public void endLocal(int codeAddress, int register) {
+                hasDebugItems[0] = true;
+            }
+
+            @Override public void restartLocal(int codeAddress, int register) {
+                hasDebugItems[0] = true;
+            }
+
+            @Override public void prologueEnd(int codeAddress) {
+                hasDebugItems[0] = true;
+            }
+
+            @Override public void epilogueBegin(int codeAddress) {
+                hasDebugItems[0] = true;
+            }
+
+            @Override public void setSourceFile(int codeAddress, int nameIndex) {
+                hasDebugItems[0] = true;
+            }
+
+            @Override public void lineNumber(int codeAddress, int lineNumber) {
+                hasDebugItems[0] = true;
+                if (!hasLineNumber[0]) {
+                    hasLineNumber[0] = true;
+                    startingLineNumber[0] = lineNumber;
+                }
+            }
+        });
+
+        if (lastNamedParameterIndex == -1 && !hasDebugItems[0]) {
+            return NO_OFFSET;
+        }
+
+        ByteArrayOutputStream tempByteOutput = new ByteArrayOutputStream();
+        DexDataWriter tempDataWriter = new DexDataWriter(tempByteOutput, 0, 64);
+        final DebugWriter tempDebugWriter = new DebugWriter(stringSection, typeSection, tempDataWriter);
+
+        tempDataWriter.writeUleb128(startingLineNumber[0]);
+
+        tempDataWriter.writeUleb128(parameterCount);
+        if (parameterNames != null) {
+            int index = 0;
+            for (StringKey parameterName: parameterNames) {
+                if (index == parameterCount) {
+                    break;
+                }
+                index++;
+                tempDataWriter.writeUleb128(stringSection.getNullableItemIndex(parameterName) + 1);
+            }
+        }
+
+        if (hasDebugItems[0]) {
+            tempDebugWriter.reset(startingLineNumber[0]);
+
+            final DexBackedDexFile dexFile = code.dexFile;
+            CodeItemCopier.readDebugItems(code, lastInstructionAddress, new CodeItemCopier.DebugItemVisitor() {
+                @Override public void startLocal(int codeAddress, int register, int nameIndex, int typeIndex,
+                                                 int signatureIndex) {
+                    try {
+                        tempDebugWriter.writeStartLocal(codeAddress, register,
+                                codeItemCopier.getOptionalIndex(dexFile, ReferenceType.STRING, nameIndex, indexResolver),
+                                codeItemCopier.getOptionalIndex(dexFile, ReferenceType.TYPE, typeIndex, indexResolver),
+                                codeItemCopier.getOptionalIndex(dexFile, ReferenceType.STRING, signatureIndex,
+                                        indexResolver));
+                    } catch (IOException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                }
+
+                @Override public void endLocal(int codeAddress, int register) {
+                    try {
+                        tempDebugWriter.writeEndLocal(codeAddress, register);
+                    } catch (IOException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                }
+
+                @Override public void restartLocal(int codeAddress, int register) {
+                    try {
+                        tempDebugWriter.writeRestartLocal(codeAddress, register);
+                    } catch (IOException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                }
+
+                @Override public void prologueEnd(int codeAddress) {
+                    try {
+                        tempDebugWriter.writePrologueEnd(codeAddress);
+                    } catch (IOException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                }
+
+                @Override public void epilogueBegin(int codeAddress) {
+                    try {
+                        tempDebugWriter.writeEpilogueBegin(codeAddress);
+                    } catch (IOException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                }
+
+                @Override public void setSourceFile(int codeAddress, int nameIndex) {
+                    try {
+                        tempDebugWriter.writeSetSourceFile(codeAddress,
+                                codeItemCopier.getOptionalIndex(dexFile, ReferenceType.STRING, nameIndex, indexResolver));
+                    } catch (IOException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                }
+
+                @Override public void lineNumber(int codeAddress, int lineNumber) {
+                    try {
+                        tempDebugWriter.writeLineNumber(codeAddress, lineNumber);
+                    } catch (IOException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                }
+            });
+        }
+        // write an END_SEQUENCE opcode, to end the debug item
+        tempDataWriter.write(0);
+
+        tempDataWriter.flush();
+        return writeDebugInfo(writer, tempByteOutput.toByteArray());
+    }
+
+    @SuppressWarnings("unchecked")
+    private int getReferenceIndex(@Nonnull Reference reference, int referenceType) {
+        switch (referenceType) {
+            case ReferenceType.FIELD:
+                return fieldSection.getItemIndex((FieldRefKey) reference);
+            case ReferenceType.METHOD:
+                return methodSection.getItemIndex((MethodRefKey) reference);
+            case ReferenceType.STRING:
+                return stringSection.getItemIndex((StringRef) reference);
+            case ReferenceType.TYPE:
+                return typeSection.getItemIndex((TypeRef) reference);
+            case ReferenceType.METHOD_PROTO:
+                return protoSection.getItemIndex((ProtoRefKey) reference);
+            case ReferenceType.METHOD_HANDLE:
+                return methodHandleSection.getItemIndex((MethodHandleKey) reference);
+            case ReferenceType.CALL_SITE:
+                return callSiteSection.getItemIndex((CallSiteKey) reference);
+            default:
+                throw new ExceptionWithContext("Unknown reference type: %d", referenceType);
         }
     }
 
@@ -1524,70 +1788,7 @@ public abstract class DexWriter<
                 codeOffset += instruction.getCodeUnits();
             }
 
-            if (tryBlocks.size() > 0) {
-                writer.align();
-
-                // filter out unique lists of exception handlers
-                Map<List<? extends ExceptionHandler>, Integer> exceptionHandlerOffsetMap = new HashMap<>();
-                for (TryBlock<? extends ExceptionHandler> tryBlock: tryBlocks) {
-                    exceptionHandlerOffsetMap.put(tryBlock.getExceptionHandlers(), 0);
-                }
-                DexDataWriter.writeUleb128(ehBuf, exceptionHandlerOffsetMap.size());
-
-                for (TryBlock<? extends ExceptionHandler> tryBlock: tryBlocks) {
-                    int startAddress = tryBlock.getStartCodeAddress();
-                    int endAddress = startAddress + tryBlock.getCodeUnitCount();
-
-                    int tbCodeUnitCount = endAddress - startAddress;
-
-                    writer.writeInt(startAddress);
-                    writer.writeUshort(tbCodeUnitCount);
-
-                    if (tryBlock.getExceptionHandlers().size() == 0) {
-                        throw new ExceptionWithContext("No exception handlers for the try block!");
-                    }
-
-                    Integer offset = exceptionHandlerOffsetMap.get(tryBlock.getExceptionHandlers());
-                    if (offset != 0) {
-                        // exception handler has already been written out, just use it
-                        writer.writeUshort(offset);
-                    } else {
-                        // if offset has not been set yet, we are about to write out a new exception handler
-                        offset = ehBuf.size();
-                        writer.writeUshort(offset);
-                        exceptionHandlerOffsetMap.put(tryBlock.getExceptionHandlers(), offset);
-
-                        // check if the last exception handler is a catch-all and adjust the size accordingly
-                        int ehSize = tryBlock.getExceptionHandlers().size();
-                        ExceptionHandler ehLast = tryBlock.getExceptionHandlers().get(ehSize-1);
-                        if (ehLast.getExceptionType() == null) {
-                            ehSize = ehSize * (-1) + 1;
-                        }
-
-                        // now let's layout the exception handlers, assuming that catch-all is always last
-                        DexDataWriter.writeSleb128(ehBuf, ehSize);
-                        for (ExceptionHandler eh : tryBlock.getExceptionHandlers()) {
-                            TypeKey exceptionTypeKey = classSection.getExceptionType(eh);
-
-                            int codeAddress = eh.getHandlerCodeAddress();
-
-                            if (exceptionTypeKey != null) {
-                                //regular exception handling
-                                DexDataWriter.writeUleb128(ehBuf, typeSection.getItemIndex(exceptionTypeKey));
-                                DexDataWriter.writeUleb128(ehBuf, codeAddress);
-                            } else {
-                                //catch-all
-                                DexDataWriter.writeUleb128(ehBuf, codeAddress);
-                            }
-                        }
-                    }
-                }
-
-                if (ehBuf.size() > 0) {
-                    ehBuf.writeTo(writer);
-                    ehBuf.reset();
-                }
-            }
+            writeTryBlocks(writer, ehBuf, tryBlocks);
         } else {
             // no instructions, all we have is the debug item offset
             writer.writeUshort(0);
@@ -1597,6 +1798,76 @@ public abstract class DexWriter<
         }
 
         return codeItemOffset;
+    }
+
+    private void writeTryBlocks(@Nonnull DexDataWriter writer,
+                                @Nonnull ByteArrayOutputStream ehBuf,
+                                @Nonnull List<? extends TryBlock<? extends ExceptionHandler>> tryBlocks)
+            throws IOException {
+        if (tryBlocks.size() > 0) {
+            writer.align();
+
+            // filter out unique lists of exception handlers
+            Map<List<? extends ExceptionHandler>, Integer> exceptionHandlerOffsetMap = new HashMap<>();
+            for (TryBlock<? extends ExceptionHandler> tryBlock: tryBlocks) {
+                exceptionHandlerOffsetMap.put(tryBlock.getExceptionHandlers(), 0);
+            }
+            DexDataWriter.writeUleb128(ehBuf, exceptionHandlerOffsetMap.size());
+
+            for (TryBlock<? extends ExceptionHandler> tryBlock: tryBlocks) {
+                int startAddress = tryBlock.getStartCodeAddress();
+                int endAddress = startAddress + tryBlock.getCodeUnitCount();
+
+                int tbCodeUnitCount = endAddress - startAddress;
+
+                writer.writeInt(startAddress);
+                writer.writeUshort(tbCodeUnitCount);
+
+                if (tryBlock.getExceptionHandlers().size() == 0) {
+                    throw new ExceptionWithContext("No exception handlers for the try block!");
+                }
+
+                Integer offset = exceptionHandlerOffsetMap.get(tryBlock.getExceptionHandlers());
+                if (offset != 0) {
+                    // exception handler has already been written out, just use it
+                    writer.writeUshort(offset);
+                } else {
+                    // if offset has not been set yet, we are about to write out a new exception handler
+                    offset = ehBuf.size();
+                    writer.writeUshort(offset);
+                    exceptionHandlerOffsetMap.put(tryBlock.getExceptionHandlers(), offset);
+
+                    // check if the last exception handler is a catch-all and adjust the size accordingly
+                    int ehSize = tryBlock.getExceptionHandlers().size();
+                    ExceptionHandler ehLast = tryBlock.getExceptionHandlers().get(ehSize-1);
+                    if (ehLast.getExceptionType() == null) {
+                        ehSize = ehSize * (-1) + 1;
+                    }
+
+                    // now let's layout the exception handlers, assuming that catch-all is always last
+                    DexDataWriter.writeSleb128(ehBuf, ehSize);
+                    for (ExceptionHandler eh : tryBlock.getExceptionHandlers()) {
+                        TypeKey exceptionTypeKey = classSection.getExceptionType(eh);
+
+                        int codeAddress = eh.getHandlerCodeAddress();
+
+                        if (exceptionTypeKey != null) {
+                            //regular exception handling
+                            DexDataWriter.writeUleb128(ehBuf, typeSection.getItemIndex(exceptionTypeKey));
+                            DexDataWriter.writeUleb128(ehBuf, codeAddress);
+                        } else {
+                            //catch-all
+                            DexDataWriter.writeUleb128(ehBuf, codeAddress);
+                        }
+                    }
+                }
+            }
+
+            if (ehBuf.size() > 0) {
+                ehBuf.writeTo(writer);
+                ehBuf.reset();
+            }
+        }
     }
 
     private int calcNumItems() {
