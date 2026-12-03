@@ -46,6 +46,7 @@ import org.junit.Test;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -129,6 +130,29 @@ public class CopiedCodeTest {
         MethodImplementation implementation = written.getMethods().iterator().next().getImplementation();
         Assert.assertNotNull(implementation);
         Assert.assertEquals(Opcode.CONST_STRING_JUMBO, implementation.getInstructions().iterator().next().getOpcode());
+    }
+
+    @Test
+    public void testArrayPayloadOfElementWidthZeroIsDecoded() throws IOException {
+        MethodImplementationBuilder builder = new MethodImplementationBuilder(1);
+        builder.addInstruction(new BuilderInstruction10x(Opcode.RETURN_VOID));
+        builder.addInstruction(new BuilderArrayPayload(1, ImmutableList.<Number>of()));
+        byte[] bytes = write(Collections.singletonList(classDef("Lcopy/Payload;", method("Lcopy/Payload;", "test", builder))));
+
+        byte[] payload = {0x00, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00};
+        int payloadOffset = indexOf(bytes, payload);
+        Assert.assertTrue(payloadOffset >= 0);
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putShort(payloadOffset + 2, (short) 0).putInt(payloadOffset + 4, 0x80000000);
+
+        DexPool copying = new DexPool(OPCODES);
+        DexPool decoding = new DexPool(OPCODES);
+        decoding.setCopyDexBackedCode(false);
+        for (ClassDef classDef : read(bytes).getClasses()) {
+            copying.internClass(classDef);
+            decoding.internClass(classDef);
+        }
+
+        Assert.assertArrayEquals(write(decoding), write(copying));
     }
 
     @Test
@@ -269,6 +293,15 @@ public class CopiedCodeTest {
         MemoryDataStore store = new MemoryDataStore();
         pool.writeTo(store);
         return Arrays.copyOf(store.getBuffer(), store.getSize());
+    }
+
+    private static int indexOf(byte[] bytes, byte[] pattern) {
+        for (int i = 0; i + pattern.length <= bytes.length; i++) {
+            if (Arrays.equals(Arrays.copyOfRange(bytes, i, i + pattern.length), pattern)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static DexBackedDexFile read(byte[] bytes) {

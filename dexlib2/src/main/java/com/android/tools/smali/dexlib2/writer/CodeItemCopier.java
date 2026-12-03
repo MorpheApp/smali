@@ -417,6 +417,9 @@ public final class CodeItemCopier {
                 }
                 opcode = sourceOpcodes.getOpcodeByValue(value);
             }
+            if (opcode.format == Format.ArrayPayload && data.readUshort(offset + 2) == 0) {
+                return false;
+            }
 
             int nextOffset = offset + getCodeUnits(data, offset, opcode) * 2;
             if (nextOffset > endOffset || nextOffset <= offset) {
